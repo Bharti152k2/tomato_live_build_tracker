@@ -120,4 +120,197 @@ const createOrder = async (req, res, next) => {
   }
 };
 
-module.exports = { createOrder };
+const getOrder = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const result = await pool.query(
+      `SELECT id, customer_id, restaurant_id, rider_id, status, total
+       FROM orders
+       WHERE id = $1`,
+      [id],
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        status: "error",
+        message: "Order not found",
+        errors: [],
+      });
+    }
+
+    const order = result.rows[0];
+    const { role, id: userId } = req.user;
+
+    const isAuthorized =
+      role === "admin" ||
+      (role === "customer" && order.customer_id === userId) ||
+      (role === "restaurant" && order.restaurant_id === userId) ||
+      (role === "rider" && order.rider_id === userId);
+
+    if (!isAuthorized) {
+      return res.status(403).json({
+        status: "error",
+        message: "You do not have permission to access this order",
+        errors: [],
+      });
+    }
+
+    return res.status(200).json({
+      status: "success",
+      data: {
+        id: order.id,
+        status: order.status,
+        total: order.total,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const updateOrderStatus = async (req, res, next) => {
+  let client;
+
+  try {
+    const { id } = req.params;
+    const { status: nextStatus } = req.body;
+    const { id: userId, role } = req.user;
+
+    const validStatuses = [
+      "PLACED",
+      "ACCEPTED",
+      "READY",
+      "PICKED_UP",
+      "DELIVERED",
+      "CANCELLED",
+    ];
+
+    if (!validStatuses.includes(nextStatus)) {
+      return res.status(400).json({
+        status: "error",
+        message: "Invalid order status",
+        errors: [],
+      });
+    }
+
+    client = await pool.connect();
+    await client.query("BEGIN");
+
+    // Lock this order while checking and updating its status
+    const result = await client.query(
+      `SELECT *
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE`,
+      [id],
+    );
+
+    if (result.rows.length === 0) {
+      await client.query("ROLLBACK");
+
+      return res.status(404).json({
+        status: "error",
+        message: "Order not found",
+        errors: [],
+      });
+    }
+
+    const order = result.rows[0];
+
+    const transitions = {
+      PLACED: {
+        ACCEPTED: ["restaurant"],
+        CANCELLED: ["customer", "restaurant", "admin"],
+      },
+      ACCEPTED: {
+        READY: ["restaurant"],
+        CANCELLED: ["restaurant", "admin"],
+      },
+      READY: {
+        PICKED_UP: ["rider"],
+        CANCELLED: ["restaurant", "admin"],
+      },
+      PICKED_UP: {
+        DELIVERED: ["rider"],
+      },
+    };
+
+    const allowedRoles = transitions[order.status]?.[nextStatus];
+
+    if (!allowedRoles || !allowedRoles.includes(role)) {
+      await client.query("ROLLBACK");
+
+      return res.status(400).json({
+        status: "error",
+        message: "Invalid status transition or insufficient permissions",
+        errors: [],
+      });
+    }
+
+    // Verify that the user belongs to this order
+    if (
+      (role === "customer" && order.customer_id !== userId) ||
+      (role === "restaurant" && order.restaurant_id !== userId) ||
+      (role === "rider" && order.rider_id !== userId)
+    ) {
+      await client.query("ROLLBACK");
+
+      return res.status(403).json({
+        status: "error",
+        message: "You do not have permission to update this order",
+        errors: [],
+      });
+    }
+    // Prevent accepting an unpaid order
+    if (
+      order.status === "PLACED" &&
+      nextStatus === "ACCEPTED" &&
+      !order.paid_at
+    ) {
+      await client.query("ROLLBACK");
+
+      return res.status(402).json({
+        status: "error",
+        message: "Order cannot be accepted before payment succeeds",
+        errors: [],
+      });
+    }
+    const updatedOrder = await client.query(
+      `UPDATE orders
+       SET status = $1,
+           updated_at = NOW()
+       WHERE id = $2
+       RETURNING id, status, total`,
+      [nextStatus, id],
+    );
+
+    await client.query("COMMIT");
+
+    return res.status(200).json({
+      status: "success",
+      message: "Order status updated successfully",
+      data: updatedOrder.rows[0],
+    });
+  } catch (error) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Rollback failed:", rollbackError);
+      }
+    }
+
+    next(error);
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+};
+
+module.exports = {
+  createOrder,
+  getOrder,
+  updateOrderStatus,
+};

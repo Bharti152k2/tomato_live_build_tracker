@@ -12,6 +12,8 @@ const redisClient = require("./config/redis");
 const authRoutes = require("./routes/authRoutes");
 const evalRoutes = require("./routes/evalRoutes");
 const orderRoutes = require("./routes/orderRoutes");
+const paymentRoutes = require("./routes/paymentRoutes");
+const riderRoutes = require("./routes/riderRoutes");
 const {
   authenticateToken,
   authorizeRoles,
@@ -27,9 +29,17 @@ const app = express();
 
 app.use(helmet());
 app.use(cors());
-app.use(express.json());
+app.use(
+  express.json({
+    verify: (req, res, buf) => {
+      req.rawBody = Buffer.from(buf);
+    },
+  }),
+);
 app.use("/api/eval", evalRoutes);
 app.use("/api/orders", orderRoutes);
+app.use("/api/payments", paymentRoutes);
+app.use("/api/riders", riderRoutes);
 // ==============================
 // Swagger documentation
 // ==============================
@@ -142,4 +152,8 @@ const startServer = async () => {
   }
 };
 
-startServer();
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = app;
