@@ -1,6 +1,6 @@
 const crypto = require("crypto");
 const pool = require("../config/database");
-
+const dispatchQueue = require("../config/dispatchQueue");
 const createOrder = async (req, res, next) => {
   let client;
 
@@ -287,6 +287,22 @@ const updateOrderStatus = async (req, res, next) => {
 
     await client.query("COMMIT");
 
+    // Queue dispatch only after the order is successfully committed as READY
+    if (order.status === "ACCEPTED" && nextStatus === "READY") {
+      try {
+        await dispatchQueue.add(
+          "dispatch-order",
+          { orderId: id },
+          {
+            jobId: `dispatch-order-${id}`,
+          },
+        );
+
+        console.log(`Dispatch job queued for order: ${id}`);
+      } catch (queueError) {
+        console.error(`Failed to queue dispatch for order ${id}:`, queueError);
+      }
+    }
     return res.status(200).json({
       status: "success",
       message: "Order status updated successfully",
