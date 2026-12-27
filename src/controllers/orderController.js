@@ -197,7 +197,6 @@ const updateOrderStatus = async (req, res, next) => {
     client = await pool.connect();
     await client.query("BEGIN");
 
-    // Lock this order while checking and updating its status
     const result = await client.query(
       `SELECT *
        FROM orders
@@ -248,7 +247,6 @@ const updateOrderStatus = async (req, res, next) => {
       });
     }
 
-    // Verify that the user belongs to this order
     if (
       (role === "customer" && order.customer_id !== userId) ||
       (role === "restaurant" && order.restaurant_id !== userId) ||
@@ -262,7 +260,7 @@ const updateOrderStatus = async (req, res, next) => {
         errors: [],
       });
     }
-    // Prevent accepting an unpaid order
+
     if (
       order.status === "PLACED" &&
       nextStatus === "ACCEPTED" &&
@@ -276,6 +274,51 @@ const updateOrderStatus = async (req, res, next) => {
         errors: [],
       });
     }
+
+    // Release capacity when an assigned rider completes delivery.
+    if (order.status === "PICKED_UP" && nextStatus === "DELIVERED") {
+      await client.query(
+        `UPDATE riders
+         SET active_orders = active_orders - 1
+         WHERE user_id = $1
+           AND active_orders > 0`,
+        [order.rider_id],
+      );
+    }
+
+    // On cancellation, cancel any pending offer and release its reservation.
+    if (nextStatus === "CANCELLED") {
+      const pendingOffer = await client.query(
+        `UPDATE offers
+         SET status = 'CANCELLED'
+         WHERE order_id = $1
+           AND status = 'PENDING'
+         RETURNING rider_id`,
+        [id],
+      );
+
+      for (const offer of pendingOffer.rows) {
+        await client.query(
+          `UPDATE riders
+           SET active_orders = active_orders - 1
+           WHERE user_id = $1
+             AND active_orders > 0`,
+          [offer.rider_id],
+        );
+      }
+
+      // If an offer was already accepted, release the assigned rider.
+      if (order.rider_id) {
+        await client.query(
+          `UPDATE riders
+           SET active_orders = active_orders - 1
+           WHERE user_id = $1
+             AND active_orders > 0`,
+          [order.rider_id],
+        );
+      }
+    }
+
     const updatedOrder = await client.query(
       `UPDATE orders
        SET status = $1,
@@ -287,15 +330,12 @@ const updateOrderStatus = async (req, res, next) => {
 
     await client.query("COMMIT");
 
-    // Queue dispatch only after the order is successfully committed as READY
     if (order.status === "ACCEPTED" && nextStatus === "READY") {
       try {
         await dispatchQueue.add(
           "dispatch-order",
           { orderId: id },
-          {
-            jobId: `dispatch-order-${id}`,
-          },
+          { jobId: `dispatch-order-${id}` },
         );
 
         console.log(`Dispatch job queued for order: ${id}`);
@@ -303,6 +343,7 @@ const updateOrderStatus = async (req, res, next) => {
         console.error(`Failed to queue dispatch for order ${id}:`, queueError);
       }
     }
+
     return res.status(200).json({
       status: "success",
       message: "Order status updated successfully",

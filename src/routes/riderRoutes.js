@@ -1,8 +1,14 @@
 const express = require("express");
 const { body } = require("express-validator");
 
-const { updateLocation } = require("../controllers/riderController");
+const {
+  updateLocation,
+  getOffers,
+  acceptOffer,
+} = require("../controllers/riderController");
+
 const validateRequest = require("../middleware/validateRequest");
+
 const {
   authenticateToken,
   authorizeRoles,
@@ -10,6 +16,7 @@ const {
 
 const router = express.Router();
 
+// Rider location updates
 router.post(
   "/location",
   authenticateToken,
@@ -25,6 +32,22 @@ router.post(
   ],
   validateRequest,
   updateLocation,
+);
+
+// View rider's pending offers
+router.get(
+  "/:id/offers",
+  authenticateToken,
+  authorizeRoles("rider"),
+  getOffers,
+);
+
+// Accept an offer
+router.post(
+  "/:id/offers/:offerId/accept",
+  authenticateToken,
+  authorizeRoles("rider"),
+  acceptOffer,
 );
 
 module.exports = router;

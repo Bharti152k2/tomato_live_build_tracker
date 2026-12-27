@@ -1,13 +1,13 @@
 require("dotenv").config();
 
-const test = require("node:test");
+const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("crypto");
 const request = require("supertest");
 
 const app = require("../src/server");
 const pool = require("../src/config/database");
-
+const dispatchQueue = require("../src/config/dispatchQueue");
 const SECRET = process.env.PAYMENT_WEBHOOK_SECRET;
 
 const createSignature = (body, timestamp) => {
@@ -119,4 +119,8 @@ test("Payment webhook integration tests", async (t) => {
       restaurantId,
     ]);
   }
+});
+after(async () => {
+  await dispatchQueue.close();
+  await pool.end();
 });

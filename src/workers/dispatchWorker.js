@@ -3,65 +3,72 @@ require("dotenv").config();
 const { Worker } = require("bullmq");
 const connection = require("../config/bullmqConnection");
 const pool = require("../config/database");
+const redisClient = require("../config/redis");
+
+const { dispatchOrder } = require("../services/dispatchService");
+const { expireOffer } = require("../services/offerExpiryService");
+
+let dispatchWorker;
 
 const processDispatchJob = async (job) => {
-  const { orderId } = job.data;
+  if (job.name === "dispatch-order") {
+    const { orderId } = job.data;
 
-  console.log(`Processing dispatch job for order: ${orderId}`);
+    console.log(`Processing dispatch job for order: ${orderId}`);
 
-  // Fetch the latest order status from PostgreSQL
-  const result = await pool.query(
-    `SELECT id, status
-     FROM orders
-     WHERE id = $1`,
-    [orderId],
-  );
-
-  if (result.rows.length === 0) {
-    throw new Error(`Order ${orderId} not found`);
+    return await dispatchOrder(orderId);
   }
 
-  const order = result.rows[0];
+  if (job.name === "expire-offer") {
+    const { offerId } = job.data;
 
-  // Only READY orders can enter dispatch
-  if (order.status !== "READY") {
-    console.log(`Order ${orderId} is ${order.status}. Dispatch skipped.`);
-    return { skipped: true, status: order.status };
+    console.log(`Checking expiry for offer: ${offerId}`);
+
+    return await expireOffer(offerId);
   }
 
-  // Nearest-rider selection will be implemented in the next task.
-  console.log(`Order ${orderId} is ready for rider dispatch.`);
-
-  return {
-    orderId,
-    status: order.status,
-    message: "Order is ready for dispatch processing",
-  };
+  throw new Error(`Unknown dispatch job: ${job.name}`);
 };
 
-const dispatchWorker = new Worker("order-dispatch", processDispatchJob, {
-  connection,
-  concurrency: 5,
-});
+const startWorker = async () => {
+  // Connect this process's Redis client before processing jobs.
+  if (!redisClient.isOpen) {
+    await redisClient.connect();
+  }
 
-dispatchWorker.on("completed", (job, result) => {
-  console.log(`Dispatch job ${job.id} completed:`, result);
-});
+  console.log("Worker Redis client connected.");
 
-dispatchWorker.on("failed", (job, error) => {
-  console.error(`Dispatch job ${job?.id} failed:`, error.message);
-});
+  dispatchWorker = new Worker("order-dispatch", processDispatchJob, {
+    connection,
+    concurrency: 5,
+  });
 
-dispatchWorker.on("error", (error) => {
-  console.error("Dispatch worker error:", error);
-});
+  dispatchWorker.on("completed", (job, result) => {
+    console.log(`Job ${job.id} completed:`, result);
+  });
 
-console.log("Tomato Live dispatch worker is running.");
+  dispatchWorker.on("failed", (job, error) => {
+    console.error(`Job ${job?.id} failed:`, error.message);
+  });
+
+  dispatchWorker.on("error", (error) => {
+    console.error("Dispatch worker error:", error);
+  });
+
+  console.log("Tomato Live dispatch worker is running.");
+};
 
 const shutdown = async () => {
   console.log("Shutting down dispatch worker...");
 
-  await dispatchWorker.close();
+  if (dispatchWorker) {
+    await dispatchWorker.close();
+  }
+
+  if (redisClient.isOpen) {
+    await redisClient.quit();
+  }
+
   await pool.end();
 
   process.exit(0);
@@ -69,3 +76,8 @@ const shutdown = async () => {
 
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+
+startWorker().catch((error) => {
+  console.error("Failed to start dispatch worker:", error);
+  process.exit(1);
+});

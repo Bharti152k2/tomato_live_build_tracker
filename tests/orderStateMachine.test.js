@@ -1,5 +1,8 @@
-const test = require("node:test");
+require("dotenv").config();
+const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
+const pool = require("../src/config/database");
+const dispatchQueue = require("../src/config/dispatchQueue");
 
 const transitions = {
   PLACED: {
@@ -51,4 +54,8 @@ test("Order cannot move directly from PLACED to DELIVERED", () => {
 
 test("Delivered order cannot move to another status", () => {
   assert.equal(canTransition("DELIVERED", "PLACED", "admin"), false);
+});
+after(async () => {
+  await dispatchQueue.close();
+  await pool.end();
 });

@@ -1,6 +1,6 @@
 require("dotenv").config();
 
-const test = require("node:test");
+const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
@@ -8,7 +8,7 @@ const request = require("supertest");
 
 const app = require("../src/server");
 const pool = require("../src/config/database");
-
+const dispatchQueue = require("../src/config/dispatchQueue");
 const createToken = (userId, role) => {
   return jwt.sign({ userId, role }, process.env.JWT_SECRET, {
     expiresIn: "1h",
@@ -181,4 +181,8 @@ test("Order status API integration tests", async (t) => {
 
     await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [userIds]);
   }
+});
+after(async () => {
+  await dispatchQueue.close();
+  await pool.end();
 });
