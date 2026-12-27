@@ -12,7 +12,7 @@ const options = {
     servers: [
       {
         url: "https://tomato-live-tracker-api.onrender.com",
-        description: "Local development server",
+        description: "Production development server",
       },
     ],
     components: {
