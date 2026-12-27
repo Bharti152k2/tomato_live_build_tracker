@@ -1,94 +1,139 @@
 const pool = require("../config/database");
 const dispatchQueue = require("../config/dispatchQueue");
 
+const enqueueNextDispatch = async (orderId, offerId) => {
+  await dispatchQueue.add(
+    "dispatch-order",
+    { orderId },
+    {
+      jobId: `dispatch-order-${orderId}-${offerId}`,
+    },
+  );
+};
+
 const expireOffer = async (offerId) => {
   const client = await pool.connect();
 
   let orderId = null;
   let expired = false;
+  let alreadyExpired = false;
   let remainingDelay = 0;
 
   try {
     await client.query("BEGIN");
 
-    const result = await client.query(
-      `SELECT f.id, f.order_id, f.rider_id,
-              f.status, f.expires_at
-       FROM offers f
-       JOIN orders o ON o.id = f.order_id
-       WHERE f.id = $1
-       FOR UPDATE OF f, o`,
+    // Read the order ID first without locking the offer.
+    const lookup = await client.query(
+      `SELECT order_id
+       FROM offers
+       WHERE id = $1`,
       [offerId],
     );
 
-    if (result.rows.length === 0) {
+    if (lookup.rows.length === 0) {
       await client.query("COMMIT");
       return { expired: false, reason: "Offer not found" };
     }
 
-    const offer = result.rows[0];
-    orderId = offer.order_id;
+    orderId = lookup.rows[0].order_id;
 
-    if (offer.status !== "PENDING") {
+    // Always lock the order first, matching acceptOffer.
+    const orderResult = await client.query(
+      `SELECT id, status, rider_id
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE`,
+      [orderId],
+    );
+
+    if (orderResult.rows.length === 0) {
       await client.query("COMMIT");
-      return { expired: false, reason: "Offer is no longer pending" };
+      return { expired: false, reason: "Order not found" };
     }
 
-    remainingDelay = new Date(offer.expires_at).getTime() - Date.now();
+    const order = orderResult.rows[0];
 
-    if (remainingDelay > 0) {
-      await client.query("COMMIT");
-
-      // Retry after the actual remaining expiry time.
-      await dispatchQueue.add(
-        "expire-offer",
-        { offerId },
-        {
-          delay: remainingDelay + 500,
-          jobId: `expire-offer-retry-${offerId}-${Date.now()}`,
-        },
-      );
-
-      return { expired: false, rescheduled: true };
-    }
-
-    const expiredOffer = await client.query(
-      `UPDATE offers
-   SET status = 'EXPIRED'
-   WHERE id = $1
-     AND status = 'PENDING'
-   RETURNING rider_id`,
+    // Lock the offer second.
+    const offerResult = await client.query(
+      `SELECT id, order_id, rider_id, status, expires_at
+       FROM offers
+       WHERE id = $1
+       FOR UPDATE`,
       [offerId],
     );
 
-    if (expiredOffer.rows.length > 0) {
-      await client.query(
-        `UPDATE riders
-     SET active_orders = active_orders - 1
-     WHERE user_id = $1
-       AND active_orders > 0`,
-        [expiredOffer.rows[0].rider_id],
-      );
+    if (offerResult.rows.length === 0) {
+      await client.query("COMMIT");
+      return { expired: false, reason: "Offer not found" };
     }
 
-    await client.query("COMMIT");
-    expired = true;
+    const offer = offerResult.rows[0];
+
+    if (offer.status === "EXPIRED") {
+      alreadyExpired = true;
+      await client.query("COMMIT");
+    } else if (offer.status !== "PENDING") {
+      await client.query("COMMIT");
+      return {
+        expired: false,
+        reason: "Offer is no longer pending",
+      };
+    } else {
+      remainingDelay = new Date(offer.expires_at).getTime() - Date.now();
+
+      if (remainingDelay > 0) {
+        await client.query("COMMIT");
+
+        await dispatchQueue.add(
+          "expire-offer",
+          { offerId },
+          {
+            delay: remainingDelay + 500,
+            jobId: `expire-offer-retry-${offerId}-${Date.now()}`,
+          },
+        );
+
+        return { expired: false, rescheduled: true };
+      }
+
+      const expiredOffer = await client.query(
+        `UPDATE offers
+         SET status = 'EXPIRED'
+         WHERE id = $1
+           AND status = 'PENDING'
+         RETURNING rider_id`,
+        [offerId],
+      );
+
+      if (expiredOffer.rows.length > 0) {
+        await client.query(
+          `UPDATE riders
+           SET active_orders = active_orders - 1
+           WHERE user_id = $1
+             AND active_orders > 0`,
+          [expiredOffer.rows[0].rider_id],
+        );
+
+        expired = true;
+      }
+
+      await client.query("COMMIT");
+    }
+
+    // Recovery: retry dispatch enqueue if the offer was already expired.
+    if (expired || alreadyExpired) {
+      if (order.status === "READY" && !order.rider_id) {
+        await enqueueNextDispatch(orderId, offerId);
+      }
+    }
+
+    return { expired, alreadyExpired, orderId };
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => {});
     throw error;
   } finally {
     client.release();
   }
-
-  if (expired) {
-    await dispatchQueue.add(
-      "dispatch-order",
-      { orderId },
-      { jobId: `dispatch-order-${orderId}-${offerId}` },
-    );
-  }
-
-  return { expired, orderId };
 };
 
 module.exports = { expireOffer };

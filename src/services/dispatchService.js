@@ -8,8 +8,46 @@ const OFFER_TIMEOUT_SECONDS =
     ? configuredTimeout
     : 30;
 
+const compensateFailedOffer = async (offerId, orderId) => {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    // Follow the same order-first locking convention.
+    await client.query(`SELECT id FROM orders WHERE id = $1 FOR UPDATE`, [
+      orderId,
+    ]);
+
+    const result = await client.query(
+      `UPDATE offers
+       SET status = 'CANCELLED'
+       WHERE id = $1
+         AND status = 'PENDING'
+       RETURNING rider_id`,
+      [offerId],
+    );
+
+    if (result.rows.length > 0) {
+      await client.query(
+        `UPDATE riders
+         SET active_orders = active_orders - 1
+         WHERE user_id = $1
+           AND active_orders > 0`,
+        [result.rows[0].rider_id],
+      );
+    }
+
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
 const dispatchOrder = async (orderId) => {
-  // Get the order and restaurant location.
   const orderResult = await pool.query(
     `SELECT o.id, o.status, o.rider_id,
             u.lat AS restaurant_lat,
@@ -37,7 +75,6 @@ const dispatchOrder = async (orderId) => {
     throw new Error("Restaurant location is missing");
   }
 
-  // Find online riders with available capacity, nearest first.
   const candidates = await findAvailableNearbyRiders(
     Number(order.restaurant_lat),
     Number(order.restaurant_lng),
@@ -45,11 +82,12 @@ const dispatchOrder = async (orderId) => {
 
   for (const candidate of candidates) {
     const client = await pool.connect();
+    let transactionCommitted = false;
+    let offer = null;
 
     try {
       await client.query("BEGIN");
 
-      // Lock the order to prevent concurrent assignments.
       const lockedOrder = await client.query(
         `SELECT id, status, rider_id
          FROM orders
@@ -71,7 +109,6 @@ const dispatchOrder = async (orderId) => {
         };
       }
 
-      // Never offer the same order to the same rider twice.
       const previousOffer = await client.query(
         `SELECT id
          FROM offers
@@ -84,7 +121,6 @@ const dispatchOrder = async (orderId) => {
         continue;
       }
 
-      // Reserve one capacity slot atomically.
       const reservation = await client.query(
         `UPDATE riders
          SET active_orders = active_orders + 1
@@ -99,7 +135,6 @@ const dispatchOrder = async (orderId) => {
         continue;
       }
 
-      // Create a rider offer using the configured timeout.
       const offerResult = await client.query(
         `INSERT INTO offers (
            order_id,
@@ -117,23 +152,28 @@ const dispatchOrder = async (orderId) => {
         [orderId, candidate.member, OFFER_TIMEOUT_SECONDS],
       );
 
-      await client.query("COMMIT");
+      offer = offerResult.rows[0];
 
-      // Schedule automatic expiry using the configured timeout.
+      await client.query("COMMIT");
+      transactionCommitted = true;
+
       try {
         await dispatchQueue.add(
           "expire-offer",
-          { offerId: offerResult.rows[0].id },
+          { offerId: offer.id },
           {
             delay: OFFER_TIMEOUT_SECONDS * 1000,
-            jobId: `expire-offer-${offerResult.rows[0].id}`,
+            jobId: `expire-offer-${offer.id}`,
           },
         );
       } catch (queueError) {
         console.error(
-          `Failed to schedule expiry for offer ${offerResult.rows[0].id}:`,
+          `Expiry scheduling failed for offer ${offer.id}:`,
           queueError,
         );
+
+        // Release the reservation if the offer is still pending.
+        await compensateFailedOffer(offer.id, orderId);
 
         throw queueError;
       }
@@ -142,11 +182,14 @@ const dispatchOrder = async (orderId) => {
         assigned: false,
         orderId,
         riderId: candidate.member,
-        offer: offerResult.rows[0],
+        offer,
         message: "Rider offer created",
       };
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (!transactionCommitted) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+
       throw error;
     } finally {
       client.release();
