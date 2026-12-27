@@ -25,61 +25,6 @@ const router = express.Router();
 
 /**
  * @swagger
- * /api/riders/location:
- *   post:
- *     summary: Update rider GPS location
- *     tags: [Riders]
- *     security:
- *       - bearerAuth: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required:
- *               - lat
- *               - lng
- *             properties:
- *               lat:
- *                 type: number
- *                 minimum: -90
- *                 maximum: 90
- *                 example: 17.385
- *               lng:
- *                 type: number
- *                 minimum: -180
- *                 maximum: 180
- *                 example: 78.4867
- *     responses:
- *       200:
- *         description: Rider location updated
- *       400:
- *         description: Invalid coordinates
- *       401:
- *         description: Authentication required
- *       403:
- *         description: Rider role required
- */
-router.post(
-  "/location",
-  authenticateToken,
-  authorizeRoles("rider"),
-  [
-    body("lat")
-      .isFloat({ min: -90, max: 90 })
-      .withMessage("Latitude must be between -90 and 90"),
-
-    body("lng")
-      .isFloat({ min: -180, max: 180 })
-      .withMessage("Longitude must be between -180 and 180"),
-  ],
-  validateRequest,
-  updateLocation,
-);
-
-/**
- * @swagger
  * /api/riders/{id}/offers:
  *   get:
  *     summary: Get rider's pending dispatch offers
@@ -151,4 +96,61 @@ router.post(
   acceptOffer,
 );
 
+/**
+ * @swagger
+ * /api/riders/{id}/location:
+ *   post:
+ *     summary: Update rider GPS location
+ *     tags: [Riders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *           format: uuid
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [lat, lng]
+ *             properties:
+ *               lat:
+ *                 type: number
+ *                 minimum: -90
+ *                 maximum: 90
+ *                 example: 17.385
+ *               lng:
+ *                 type: number
+ *                 minimum: -180
+ *                 maximum: 180
+ *                 example: 78.4867
+ *     responses:
+ *       200:
+ *         description: Rider location updated
+ *       403:
+ *         description: Access denied
+ *       400:
+ *         description: Invalid coordinates
+ */
+router.post(
+  "/:id/location",
+  authenticateToken,
+  authorizeRoles("rider"),
+  [
+    body("lat")
+      .isFloat({ min: -90, max: 90 })
+      .withMessage("Latitude must be between -90 and 90"),
+
+    body("lng")
+      .isFloat({ min: -180, max: 180 })
+      .withMessage("Longitude must be between -180 and 180"),
+  ],
+  validateRequest,
+  updateLocation,
+);
 module.exports = router;

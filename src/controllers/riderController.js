@@ -3,7 +3,15 @@ const { updateRiderLocation } = require("../services/riderLocationService");
 
 const updateLocation = async (req, res, next) => {
   try {
-    const riderId = req.user.id;
+    const riderId = req.params.id || req.user.id;
+
+    if (riderId !== req.user.id) {
+      return res.status(403).json({
+        status: "error",
+        message: "You can only update your own location",
+      });
+    }
+
     const { lat, lng } = req.body;
 
     const location = await updateRiderLocation(riderId, lat, lng);
@@ -36,7 +44,7 @@ const getOffers = async (req, res, next) => {
          AND status = 'PENDING'
          AND expires_at > NOW()
        ORDER BY created_at ASC`,
-      [riderId]
+      [riderId],
     );
 
     return res.status(200).json({
@@ -69,7 +77,7 @@ const acceptOffer = async (req, res, next) => {
       `SELECT order_id
        FROM offers
        WHERE id = $1`,
-      [offerId]
+      [offerId],
     );
 
     if (!offerLookup.rows.length) {
@@ -89,7 +97,7 @@ const acceptOffer = async (req, res, next) => {
        FROM orders
        WHERE id = $1
        FOR UPDATE`,
-      [orderId]
+      [orderId],
     );
 
     if (!orderResult.rows.length) {
@@ -107,7 +115,7 @@ const acceptOffer = async (req, res, next) => {
        FROM offers
        WHERE id = $1
        FOR UPDATE`,
-      [offerId]
+      [offerId],
     );
 
     const offer = offerResult.rows[0];
@@ -153,14 +161,14 @@ const acceptOffer = async (req, res, next) => {
       `UPDATE offers
        SET status = 'ACCEPTED'
        WHERE id = $1`,
-      [offerId]
+      [offerId],
     );
 
     await client.query(
       `UPDATE orders
        SET rider_id = $1, updated_at = NOW()
        WHERE id = $2`,
-      [riderId, orderId]
+      [riderId, orderId],
     );
 
     await client.query("COMMIT");

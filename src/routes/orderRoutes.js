@@ -161,7 +161,7 @@ router.post(
 
 /**
  * @swagger
- * /api/orders/{id}/tracking:
+ * /api/orders/{id}/track:
  *   get:
  *     summary: Stream live order tracking using Server-Sent Events
  *     tags: [Orders]
@@ -177,18 +177,11 @@ router.post(
  *     responses:
  *       200:
  *         description: Live tracking event stream
- *         content:
- *           text/event-stream:
- *             schema:
- *               type: string
- *       403:
- *         description: Access denied
  */
 router.get(
-  "/:id/tracking",
+  "/:id/track",
   authenticateToken,
   authorizeRoles("customer"),
   streamOrderTracking,
 );
-
 module.exports = router;

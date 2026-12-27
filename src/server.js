@@ -14,6 +14,7 @@ const evalRoutes = require("./routes/evalRoutes");
 const orderRoutes = require("./routes/orderRoutes");
 const paymentRoutes = require("./routes/paymentRoutes");
 const riderRoutes = require("./routes/riderRoutes");
+const supportRoutes = require("./routes/supportRoutes");
 const {
   authenticateToken,
   authorizeRoles,
@@ -40,6 +41,7 @@ app.use("/api/eval", evalRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/riders", riderRoutes);
+app.use("/api/support", supportRoutes);
 // ==============================
 // Swagger documentation
 // ==============================

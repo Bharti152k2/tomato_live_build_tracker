@@ -64,6 +64,11 @@ const createOrder = async (req, res, next) => {
 
     // A new order was created
     if (result.rows.length > 0) {
+      await client.query(
+        `INSERT INTO order_events (order_id, status, actor_id)
+   VALUES ($1, $2, $3)`,
+        [result.rows[0].id, "PLACED", customerId],
+      );
       await client.query("COMMIT");
 
       return res.status(201).json({
@@ -327,7 +332,11 @@ const updateOrderStatus = async (req, res, next) => {
        RETURNING id, status, total`,
       [nextStatus, id],
     );
-
+    await client.query(
+      `INSERT INTO order_events (order_id, status, actor_id)
+   VALUES ($1, $2, $3)`,
+      [id, nextStatus, userId],
+    );
     await client.query("COMMIT");
 
     if (order.status === "ACCEPTED" && nextStatus === "READY") {
