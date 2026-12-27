@@ -17,19 +17,13 @@ const updateRiderLocation = async (riderId, lat, lng) => {
     { EX: 60 },
   );
 
-  return {
-    riderId,
-    latitude: lat,
-    longitude: lng,
-  };
+  return { riderId, latitude: lat, longitude: lng };
 };
 
 const getRiderLocation = async (riderId) => {
   const result = await redisClient.geoPos(RIDER_LOCATIONS_KEY, riderId);
 
-  if (!result || !result[0]) {
-    return null;
-  }
+  if (!result || !result[0]) return null;
 
   return {
     riderId,
@@ -43,7 +37,7 @@ const isRiderOnline = async (riderId) => {
     `${RIDER_HEARTBEAT_PREFIX}${riderId}`,
   );
 
-  return heartbeat === 1;
+  return Number(heartbeat) === 1;
 };
 
 const findNearbyRiders = async (lat, lng, radiusKm = 5) => {
@@ -59,37 +53,53 @@ const findNearbyRiders = async (lat, lng, radiusKm = 5) => {
 const findAvailableNearbyRiders = async (lat, lng, radiusKm = 5) => {
   const nearbyRiders = await findNearbyRiders(lat, lng, radiusKm);
 
-  if (nearbyRiders.length === 0) return [];
+  console.log("[DISPATCH DEBUG] Nearby GEO riders:", nearbyRiders);
+
+  if (nearbyRiders.length === 0) {
+    console.log("[DISPATCH DEBUG] No riders found in Redis GEO");
+    return [];
+  }
 
   const riderIds = nearbyRiders.map((rider) => rider.member);
 
   const result = await pool.query(
-    `SELECT user_id
+    `SELECT user_id, capacity, active_orders
      FROM riders
      WHERE user_id = ANY($1::uuid[])
        AND active_orders < capacity`,
     [riderIds],
   );
 
-  const availableRiderIds = new Set(result.rows.map((rider) => rider.user_id));
+  console.log("[DISPATCH DEBUG] Rider capacity records:", result.rows);
 
-  const capacityEligibleRiders = nearbyRiders.filter((rider) =>
-    availableRiderIds.has(rider.member),
+  const availableIds = new Set(result.rows.map((rider) => rider.user_id));
+
+  const eligible = nearbyRiders.filter((rider) =>
+    availableIds.has(rider.member),
   );
 
-  if (capacityEligibleRiders.length === 0) return [];
-
-  const heartbeatPipeline = redisClient.multi();
-
-  for (const rider of capacityEligibleRiders) {
-    heartbeatPipeline.exists(`${RIDER_HEARTBEAT_PREFIX}${rider.member}`);
+  if (eligible.length === 0) {
+    console.log("[DISPATCH DEBUG] No riders passed capacity check");
+    return [];
   }
 
-  const heartbeatResults = await heartbeatPipeline.execAsPipeline();
+  const pipeline = redisClient.multi();
 
-  return capacityEligibleRiders.filter(
+  for (const rider of eligible) {
+    pipeline.exists(`${RIDER_HEARTBEAT_PREFIX}${rider.member}`);
+  }
+
+  const heartbeatResults = await pipeline.execAsPipeline();
+
+  console.log("[DISPATCH DEBUG] Heartbeat results:", heartbeatResults);
+
+  const available = eligible.filter(
     (_, index) => Number(heartbeatResults[index]) === 1,
   );
+
+  console.log("[DISPATCH DEBUG] FINAL AVAILABLE RIDERS:", available);
+
+  return available;
 };
 
 module.exports = {
