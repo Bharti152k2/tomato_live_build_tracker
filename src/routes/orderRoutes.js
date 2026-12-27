@@ -12,6 +12,8 @@ const {
   updateOrderStatus,
 } = require("../controllers/orderController");
 
+const { streamOrderTracking } = require("../controllers/trackingController");
+
 router.post("/", authenticateToken, authorizeRoles("customer"), createOrder);
 
 router.get(
@@ -27,5 +29,10 @@ router.post(
   authorizeRoles("customer", "restaurant", "rider", "admin"),
   updateOrderStatus,
 );
-
+router.get(
+  "/:id/tracking",
+  authenticateToken,
+  authorizeRoles("customer"),
+  streamOrderTracking,
+);
 module.exports = router;
