@@ -8,55 +8,21 @@ const OFFER_TIMEOUT_SECONDS =
     ? configuredTimeout
     : 30;
 
-const compensateFailedOffer = async (offerId, orderId) => {
-  const client = await pool.connect();
-
-  try {
-    await client.query("BEGIN");
-
-    // Follow the same order-first locking convention.
-    await client.query(`SELECT id FROM orders WHERE id = $1 FOR UPDATE`, [
-      orderId,
-    ]);
-
-    const result = await client.query(
-      `UPDATE offers
-       SET status = 'CANCELLED'
-       WHERE id = $1
-         AND status = 'PENDING'
-       RETURNING rider_id`,
-      [offerId],
-    );
-
-    if (result.rows.length > 0) {
-      await client.query(
-        `UPDATE riders
-         SET active_orders = active_orders - 1
-         WHERE user_id = $1
-           AND active_orders > 0`,
-        [result.rows[0].rider_id],
-      );
-    }
-
-    await client.query("COMMIT");
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
-};
-
 const dispatchOrder = async (orderId) => {
+  console.log("[DISPATCH TRACE] Starting dispatch:", orderId);
+
   const orderResult = await pool.query(
     `SELECT o.id, o.status, o.rider_id,
+            o.restaurant_id,
             u.lat AS restaurant_lat,
             u.lng AS restaurant_lng
      FROM orders o
-     JOIN users u ON u.id = o.restaurant_id
+     LEFT JOIN users u ON u.id = o.restaurant_id
      WHERE o.id = $1`,
     [orderId],
   );
+
+  console.log("[DISPATCH TRACE] Order query:", orderResult.rows);
 
   if (orderResult.rows.length === 0) {
     throw new Error(`Order ${orderId} not found`);
@@ -64,25 +30,36 @@ const dispatchOrder = async (orderId) => {
 
   const order = orderResult.rows[0];
 
-  if (order.status !== "READY" || order.rider_id) {
-    return {
-      skipped: true,
-      reason: "Order is not available for dispatch",
-    };
+  if (order.status !== "READY") {
+    console.log("[DISPATCH TRACE] EXIT: Order status is", order.status);
+    return { skipped: true, reason: "Order is not READY", orderId };
+  }
+
+  if (order.rider_id) {
+    console.log(
+      "[DISPATCH TRACE] EXIT: Rider already assigned:",
+      order.rider_id,
+    );
+    return { skipped: true, reason: "Rider already assigned", orderId };
   }
 
   if (order.restaurant_lat == null || order.restaurant_lng == null) {
+    console.log("[DISPATCH TRACE] EXIT: Restaurant coordinates missing");
     throw new Error("Restaurant location is missing");
   }
+
+  console.log("[DISPATCH TRACE] Searching nearby riders");
 
   const candidates = await findAvailableNearbyRiders(
     Number(order.restaurant_lat),
     Number(order.restaurant_lng),
   );
 
+  console.log("[DISPATCH TRACE] Eligible candidates:", candidates);
+
   for (const candidate of candidates) {
     const client = await pool.connect();
-    let transactionCommitted = false;
+    let committed = false;
     let offer = null;
 
     try {
@@ -102,16 +79,11 @@ const dispatchOrder = async (orderId) => {
         lockedOrder.rows[0].rider_id
       ) {
         await client.query("ROLLBACK");
-
-        return {
-          skipped: true,
-          reason: "Order is no longer available",
-        };
+        return { skipped: true, reason: "Order no longer available", orderId };
       }
 
       const previousOffer = await client.query(
-        `SELECT id
-         FROM offers
+        `SELECT id FROM offers
          WHERE order_id = $1 AND rider_id = $2`,
         [orderId, candidate.member],
       );
@@ -137,15 +109,10 @@ const dispatchOrder = async (orderId) => {
 
       const offerResult = await client.query(
         `INSERT INTO offers (
-           order_id,
-           rider_id,
-           status,
-           expires_at
+           order_id, rider_id, status, expires_at
          )
          VALUES (
-           $1,
-           $2,
-           'PENDING',
+           $1, $2, 'PENDING',
            NOW() + ($3 * INTERVAL '1 second')
          )
          RETURNING id, order_id, rider_id, status, expires_at`,
@@ -155,7 +122,7 @@ const dispatchOrder = async (orderId) => {
       offer = offerResult.rows[0];
 
       await client.query("COMMIT");
-      transactionCommitted = true;
+      committed = true;
 
       try {
         await dispatchQueue.add(
@@ -167,16 +134,11 @@ const dispatchOrder = async (orderId) => {
           },
         );
       } catch (queueError) {
-        console.error(
-          `Expiry scheduling failed for offer ${offer.id}:`,
-          queueError,
-        );
-
-        // Release the reservation if the offer is still pending.
-        await compensateFailedOffer(offer.id, orderId);
-
+        console.error("[DISPATCH TRACE] Expiry scheduling failed:", queueError);
         throw queueError;
       }
+
+      console.log("[DISPATCH TRACE] Offer created:", offer);
 
       return {
         assigned: false,
@@ -186,15 +148,16 @@ const dispatchOrder = async (orderId) => {
         message: "Rider offer created",
       };
     } catch (error) {
-      if (!transactionCommitted) {
+      if (!committed) {
         await client.query("ROLLBACK").catch(() => {});
       }
-
       throw error;
     } finally {
       client.release();
     }
   }
+
+  console.log("[DISPATCH TRACE] No eligible candidates found");
 
   return {
     assigned: false,
@@ -203,6 +166,4 @@ const dispatchOrder = async (orderId) => {
   };
 };
 
-module.exports = {
-  dispatchOrder,
-};
+module.exports = { dispatchOrder };
